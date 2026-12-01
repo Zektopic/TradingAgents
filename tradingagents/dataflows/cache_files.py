@@ -40,16 +40,16 @@ def cache_groups(cache_dir) -> list[CacheGroup]:
     root = Path(cache_dir)
     if not root.is_dir():
         return [CacheGroup("prices", "price history, one file per symbol", []),
-                CacheGroup("sec_edgar", "SEC EDGAR ticker map and filing histories", []),
-                CacheGroup("partial", "unfinished writes left by an interrupted run", []),
-                CacheGroup("checkpoints", "saved run state for --checkpoint resume", [])]
+                CacheGroup("sec_edgar", "SEC EDGAR ticker map and filings", []),
+                CacheGroup("partial", "unfinished writes from a stopped run", []),
+                CacheGroup("checkpoints", "saved state for --checkpoint resume", [])]
     return [
         CacheGroup("prices", "price history, one file per symbol", _files(root.glob("*-YFin-data.csv"))),
-        CacheGroup("sec_edgar", "SEC EDGAR ticker map and filing histories",
+        CacheGroup("sec_edgar", "SEC EDGAR ticker map and filings",
                    _files((root / "sec_edgar").glob("*.json"))),
-        CacheGroup("partial", "unfinished writes left by an interrupted run",
+        CacheGroup("partial", "unfinished writes from a stopped run",
                    _files([*root.glob("*.tmp"), *(root / "sec_edgar").glob("*.tmp")])),
-        CacheGroup("checkpoints", "saved run state for --checkpoint resume",
+        CacheGroup("checkpoints", "saved state for --checkpoint resume",
                    _files((root / "checkpoints").glob("*.db*"))),
     ]
 

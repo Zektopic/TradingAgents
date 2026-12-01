@@ -415,3 +415,24 @@ def test_a_run_records_where_its_time_went(tmp_path, monkeypatch, offline):
     assert logged["run_profile"]["llm_calls"] == len(model.calls)
     assert set(logged["run_profile"]["stages"]) == set(stages)
     assert "Market Analyst" in profile.render()
+
+
+@pytest.mark.unit
+def test_a_backtest_with_workers_runs_real_graphs_side_by_side(tmp_path, monkeypatch, offline):
+    from tradingagents.backtest import run_backtest
+    from tradingagents.memory import TradingMemoryLog
+
+    model = ScriptedModel()
+    _graph(tmp_path, monkeypatch, model)   # patches the model factory every graph uses
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg.update(results_dir=str(tmp_path / "results"), data_cache_dir=str(tmp_path / "cache"),
+               memory_log_path=str(tmp_path / "live.md"))
+
+    result = run_backtest(["NVDA", "AAPL"], ["2026-01-09", "2026-01-16"], cfg, workers=2)
+
+    assert result.failures == [] and result.cells_run == 4
+    entries = TradingMemoryLog({"memory_log_path": str(result.log_path)}).load_entries()
+    assert sorted((e["ticker"], e["date"]) for e in entries) == [
+        ("AAPL", "2026-01-09"), ("AAPL", "2026-01-16"), ("NVDA", "2026-01-09"), ("NVDA", "2026-01-16")]
+    assert {e["rating"] for e in entries} == {"Overweight"}
+    assert not (tmp_path / "live.md").exists()
