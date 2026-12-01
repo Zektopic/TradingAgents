@@ -30,6 +30,7 @@ from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.graph.analyst_execution import (
     build_analyst_execution_plan,
 )
+from tradingagents.graph.profiling import RunProfiler
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 
 
@@ -220,8 +221,11 @@ def run_analysis(checkpoint: bool | None = None, portfolio=None, flags=None):
             selections["ticker"], selections["analysis_date"], selections["asset_type"], portfolio
         )
         # Pass callbacks to graph config for tool execution tracking
-        # (LLM tracking is handled separately via LLM constructor)
-        args = graph.propagator.get_graph_args(callbacks=[stats_handler])
+        # (LLM tracking is handled separately via LLM constructor). The profiler
+        # times each stage; record_decision writes it to the state log.
+        profiler = RunProfiler()
+        graph.last_profile = profiler
+        args = graph.propagator.get_graph_args(callbacks=[stats_handler, profiler])
 
         # Recompile with a checkpointer and inject the thread_id so --checkpoint
         # actually saves and resumes on the CLI path (#1249); a no-op when
@@ -384,6 +388,9 @@ def run_analysis(checkpoint: bool | None = None, portfolio=None, flags=None):
             "decision text below and judge it yourself.[/yellow]\n"
         )
     console.print(f"[dim]{analyst_wall_time_tracker.format_summary()}[/dim]")
+    if flags.get("profile"):
+        console.print(profiler.render(), markup=False, highlight=False)
+        console.print()
 
     _offer_reports(final_state, graph, selections["ticker"],
                    save=flags.get("save"), show=flags.get("show"), html=flags.get("html"))

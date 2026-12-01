@@ -68,6 +68,10 @@ def analyze(
         None, "--html/--no-html",
         help="Save the report as one HTML page too, complete_report.html, without asking (default: yes)",
     ),
+    profile: bool = typer.Option(
+        False, "--profile",
+        help="Print where the run's time went: wall time, model calls and tool calls per stage",
+    ),
 ):
     """Run an analysis. This is what a bare `tradingagents` does.
 
@@ -89,7 +93,8 @@ def analyze(
             raise typer.Exit(code=1) from None
 
     try:
-        flags = {"ticker": ticker, "date": date, "analysts": analysts, "save": save, "show": show, "html": html}
+        flags = {"ticker": ticker, "date": date, "analysts": analysts, "save": save, "show": show, "html": html,
+                 "profile": profile}
         run_analysis(checkpoint=checkpoint, portfolio=portfolio_context, flags=flags)
     except _NO_CONSOLE_ERRORS:
         # A terminal with no console buffer cannot host the interactive prompts.
@@ -120,6 +125,10 @@ def backtest(
     run_id: str = typer.Option(
         None, "--run-id", help="Continue an earlier sweep: its cells are skipped and its log reused"
     ),
+    workers: int = typer.Option(
+        1, "--workers", min=1,
+        help="Tickers to analyze side by side; each ticker's dates still run in order",
+    ),
 ):
     """Score past decisions over a grid of tickers and dates."""
 
@@ -144,7 +153,7 @@ def backtest(
         console.print(f"[dim][{done}/{total}] {ticker} {date}[/dim]")
 
     kwargs = {"asset_type": kind.value, "portfolio": book, "run_id": run_id, "progress": show_progress,
-              "selected_analysts": [a.value for a in chosen]}
+              "selected_analysts": [a.value for a in chosen], "workers": workers}
 
     try:
         result = run_backtest(names, dates, DEFAULT_CONFIG, **kwargs)
@@ -158,6 +167,34 @@ def backtest(
         console.print(f"[yellow]failed:[/yellow] {ticker} {date}: {reason}")
     for ticker, reason in result.settlement_failures:
         console.print(f"[yellow]unsettled:[/yellow] {ticker}: {reason}")
+
+
+@app.command()
+def cache(
+    clear: bool = typer.Option(False, "--clear", help="Delete the cached price histories and SEC filings"),
+    checkpoints: bool = typer.Option(
+        False, "--checkpoints", help="With --clear, also delete the saved checkpoints"
+    ),
+):
+    """Show what the data cache holds on disk, or clear it."""
+    from tradingagents.dataflows.cache_files import cache_groups, clear_cache, human_size
+
+    cache_dir = DEFAULT_CONFIG["data_cache_dir"]
+    if checkpoints and not clear:
+        console.print("[red]--checkpoints only applies with --clear[/red]")
+        raise typer.Exit(code=1)
+    if clear:
+        removed, freed = clear_cache(cache_dir, checkpoints=checkpoints)
+        kept = "" if checkpoints else " (checkpoints kept; add --checkpoints to delete them)"
+        console.print(f"Deleted {removed} file(s), {human_size(freed)}{kept}.")
+        return
+    console.print(f"Data cache: {escape(str(cache_dir))}")
+    groups = cache_groups(cache_dir)
+    for group in groups:
+        console.print(f"  {group.name:<12} {len(group.files):>5} file(s) {human_size(group.size):>10}"
+                      f"  [dim]{group.description}[/dim]")
+    total = sum(group.size for group in groups)
+    console.print(f"  {'total':<12} {sum(len(g.files) for g in groups):>5} file(s) {human_size(total):>10}")
 
 
 # The plans `login` and `logout` take: the providers signed in to, not keyed.

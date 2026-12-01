@@ -25,7 +25,8 @@ calls: list = []
 @pytest.mark.unit
 def test_no_arguments_still_runs_an_analysis(runner):
     assert runner.invoke(m.app, []).exit_code == 0
-    no_flags = {"ticker": None, "date": None, "analysts": None, "save": None, "show": None, "html": None}
+    no_flags = {"ticker": None, "date": None, "analysts": None, "save": None, "show": None, "html": None,
+                "profile": False}
     assert calls == [("analysis", {"checkpoint": None, "portfolio": None, "flags": no_flags})]
 
 
@@ -233,3 +234,41 @@ def test_a_failure_message_with_brackets_is_printed_as_text(runner, monkeypatch)
     monkeypatch.setattr(chatgpt_auth, "sign_in", refuse)
     result = runner.invoke(m.app, ["login", "chatgpt"])
     assert result.exit_code == 1 and "[/bogus]" in result.output
+
+
+@pytest.mark.unit
+def test_backtest_passes_workers_and_rejects_zero(runner, monkeypatch, tmp_path):
+    swept = []
+    monkeypatch.setattr(m, "run_backtest", lambda *a, **kw: swept.append(kw) or _Result(tmp_path))
+    monkeypatch.setattr(m, "summarize", lambda log: _Summary())
+    args = ["backtest", "NVDA,AAPL", "--start", "2026-06-01", "--end", "2026-06-08"]
+
+    assert runner.invoke(m.app, args).exit_code == 0
+    assert runner.invoke(m.app, [*args, "--workers", "3"]).exit_code == 0
+    assert [kw["workers"] for kw in swept] == [1, 3]
+    assert runner.invoke(m.app, [*args, "--workers", "0"]).exit_code != 0
+    assert len(swept) == 2
+
+
+@pytest.mark.unit
+def test_cache_lists_and_clears_the_data_cache(runner, monkeypatch, tmp_path):
+    (tmp_path / "AAPL-YFin-data.csv").write_text("Date,Close\n2026-01-02,1\n")
+    (tmp_path / "sec_edgar").mkdir()
+    (tmp_path / "sec_edgar" / "CIK0000320193.json").write_text("{}")
+    (tmp_path / "checkpoints").mkdir()
+    (tmp_path / "checkpoints" / "AAPL.db").write_text("state")
+    (tmp_path / "notes.txt").write_text("not the cache's")
+    monkeypatch.setitem(m.DEFAULT_CONFIG, "data_cache_dir", str(tmp_path))
+
+    listed = runner.invoke(m.app, ["cache"])
+    assert listed.exit_code == 0, listed.output
+    assert "prices" in listed.output and "sec_edgar" in listed.output and "checkpoints" in listed.output
+
+    cleared = runner.invoke(m.app, ["cache", "--clear"])
+    assert cleared.exit_code == 0 and "Deleted 2 file(s)" in cleared.output
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == ["AAPL.db", "notes.txt"]
+
+    assert runner.invoke(m.app, ["cache", "--clear", "--checkpoints"]).exit_code == 0
+    assert [p.name for p in tmp_path.rglob("*") if p.is_file()] == ["notes.txt"]
+    assert runner.invoke(m.app, ["cache", "--checkpoints"]).exit_code == 1
+    assert calls == [], "a subcommand must not also run an analysis"

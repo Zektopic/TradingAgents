@@ -21,6 +21,7 @@ from tradingagents.reporting import write_report_tree
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
+from .profiling import RunProfiler
 from .propagation import Propagator
 from .setup import GraphSetup
 
@@ -50,6 +51,9 @@ _NOT_IN_SIGNATURE = frozenset({
 
 class TradingAgentsGraph:
     """Main class that orchestrates the trading agents framework."""
+
+    # The latest run's profile: wall time per stage and the calls inside it.
+    last_profile: RunProfiler | None = None
 
     def __init__(
         self,
@@ -376,6 +380,12 @@ class TradingAgentsGraph:
         init_agent_state = self.create_run_state(company_name, trade_date, asset_type, portfolio)
         args = self.propagator.get_graph_args()
 
+        # Time every stage of the run; the profile is kept as last_profile and
+        # written to the state log.
+        self.last_profile = RunProfiler()
+        graph_config = args.setdefault("config", {})
+        graph_config["callbacks"] = [*(graph_config.get("callbacks") or []), self.last_profile]
+
         # Inject the checkpoint thread_id (from checkpoint_scope) so the same
         # ticker+date+graph-shape resumes; a different one starts fresh (#1089).
         if checkpoint_thread_id is not None:
@@ -464,6 +474,8 @@ class TradingAgentsGraph:
             "final_rating": run_rating(final_state),
             "run_settings": self.run_settings(),
         }
+        if self.last_profile is not None:
+            entry["run_profile"] = self.last_profile.as_dict()
 
         # A ticker that would escape the results directory is rejected.
         safe_ticker = safe_ticker_component(final_state["company_of_interest"])

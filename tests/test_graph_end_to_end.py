@@ -387,3 +387,31 @@ def test_the_memory_step_reads_lessons_as_of_the_trade_date_and_settles_once(tmp
 
     assert asked == ["2026-01-20", "2026-01-20"]
     assert (tmp_path / "log.md").read_text() == log_after_first
+
+
+@pytest.mark.unit
+def test_a_run_records_where_its_time_went(tmp_path, monkeypatch, offline):
+    import json
+
+    model = ScriptedModel()
+    graph = _graph(tmp_path, monkeypatch, model)
+    graph.propagate("NVDA", TRADE_DATE)
+
+    profile = graph.last_profile
+    stages = profile.stages()
+    for stage in ("Market Analyst", "Sentiment Analyst", "News Analyst", "Fundamentals Analyst",
+                  "Bull Researcher", "Bear Researcher", "Research Manager", "Trader",
+                  "Aggressive Analyst", "Conservative Analyst", "Neutral Analyst", "Portfolio Manager"):
+        assert stages[stage].runs >= 1 and stages[stage].wall_seconds > 0, stage
+    # Work inside an analyst's own graph counts toward that analyst.
+    assert stages["Market Analyst"].tool_calls >= 2 and stages["Market Analyst"].llm_calls >= 2
+    assert stages["Bull Researcher"].tool_calls == 0
+    # Every model call is attributed to a stage, none lost or counted twice.
+    assert sum(s.llm_calls for s in stages.values()) == len(model.calls)
+    # Analysts overlap, so their summed wall time exceeds the run's.
+    assert profile.wall_seconds < sum(s.wall_seconds for s in stages.values())
+
+    logged = json.loads(next((tmp_path / "results").rglob("full_states_log_*.json")).read_text())
+    assert logged["run_profile"]["llm_calls"] == len(model.calls)
+    assert set(logged["run_profile"]["stages"]) == set(stages)
+    assert "Market Analyst" in profile.render()

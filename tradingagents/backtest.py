@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import itertools
 import logging
+import queue
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -149,6 +152,7 @@ def run_backtest(
     selected_analysts=("market", "social", "news", "fundamentals"),
     run_id: str | None = None,
     progress: Callable[[int, int, str, str], None] | None = None,
+    workers: int = 1,
 ) -> BacktestResult:
     """Analyze every ticker on every date, into a memory log of this run's own.
 
@@ -156,7 +160,16 @@ def run_backtest(
     real runs read back. Cells already in this run's log are skipped, so an
     interrupted sweep resumes by being run again. ``progress(done, total,
     ticker, date)`` is called before each cell that runs.
+
+    ``workers`` analyzes that many tickers side by side, each in a graph of its
+    own. A ticker's dates still run one after another in grid order, so its
+    later cells read back its earlier decisions as a sequential sweep's do. What
+    differs is timing across tickers: a lesson from another ticker reaches a
+    cell only if that decision has settled by then. With one ticker, or the
+    default of one worker, the sweep runs exactly as before.
     """
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
     runs = Path(config["results_dir"]) / "backtest"
     if run_id:
         # run_id becomes a path segment, so it is validated like a ticker: an
@@ -178,15 +191,56 @@ def run_backtest(
     cells = [(ticker, date) for ticker in tickers for date in dates]
     todo = [cell for cell in cells if cell not in done]
     result.skipped = len(cells) - len(todo)
-    for index, (ticker, date) in enumerate(todo, 1):
-        if progress:
-            progress(index, len(todo), ticker, date)
+
+    # Each ticker's cells in grid order: one lane, run by one worker at a time.
+    lanes: dict[str, list[str]] = {}
+    for ticker, date in todo:
+        lanes.setdefault(ticker, []).append(date)
+    lane_workers = min(workers, len(lanes))
+
+    lock = threading.Lock()
+    started = itertools.count(1)
+
+    def run_cell(cell_graph, ticker: str, date: str) -> None:
+        with lock:
+            index = next(started)
+            if progress:
+                progress(index, len(todo), ticker, date)
         try:
-            graph.propagate(ticker, date, asset_type, portfolio=portfolio)
-            result.cells_run += 1
+            cell_graph.propagate(ticker, date, asset_type, portfolio=portfolio)
         except Exception as exc:  # one unreachable vendor must not end the sweep
             logger.warning("Backtest cell %s %s failed: %s", ticker, date, exc)
-            result.failures.append((ticker, date, str(exc)))
+            with lock:
+                result.failures.append((ticker, date, str(exc)))
+        else:
+            with lock:
+                result.cells_run += 1
+
+    if lane_workers <= 1:
+        for ticker, date in todo:
+            run_cell(graph, ticker, date)
+    else:
+        # A graph is not shared between threads: a run recompiles it when it
+        # checkpoints. The extra graphs are built here, before any thread starts.
+        graphs: queue.SimpleQueue = queue.SimpleQueue()
+        graphs.put(graph)
+        for _ in range(lane_workers - 1):
+            graphs.put(TradingAgentsGraph(selected_analysts, config=run_config))
+
+        def run_lane(ticker: str, dates: list[str]) -> None:
+            lane_graph = graphs.get()
+            try:
+                for date in dates:
+                    run_cell(lane_graph, ticker, date)
+            finally:
+                graphs.put(lane_graph)
+
+        with ThreadPoolExecutor(max_workers=lane_workers, thread_name_prefix="backtest") as pool:
+            for future in [pool.submit(run_lane, ticker, dates) for ticker, dates in lanes.items()]:
+                future.result()
+        # Report failures in grid order, as a sequential sweep would.
+        order = {cell: position for position, cell in enumerate(todo)}
+        result.failures.sort(key=lambda failure: order[(failure[0], failure[1])])
 
     # Settlement runs at the start of the next run for a ticker, so each ticker's
     # last cell would stay pending without this pass.
