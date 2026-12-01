@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated
 
 import pandas as pd
@@ -8,6 +8,7 @@ from dateutil.relativedelta import relativedelta
 from stockstats import wrap
 
 from tradingagents.dataflows.errors import NoMarketDataError, VendorError
+from tradingagents.dataflows.memo import TTLMemo
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import price_text, raise_for_empty, yf_retry
 from tradingagents.dataflows.vendors.yahoo.ohlcv import _assert_ohlcv_not_stale, load_ohlcv
@@ -158,25 +159,16 @@ def get_stock_stats_indicators_window(
     try:
         indicator_data = _get_stock_stats_bulk(symbol, indicator, as_of_date)
 
-        # Generate the date range we need
-        current_dt = as_of_dt
-        date_values = []
-
-        while current_dt >= before:
-            date_str = current_dt.strftime('%Y-%m-%d')
-
-            # Look up the indicator value for this date
-            if date_str in indicator_data:
-                indicator_value = indicator_data[date_str]
-            else:
-                indicator_value = "N/A: Not a trading day (weekend or holiday)"
-
-            date_values.append((date_str, indicator_value))
-            current_dt = current_dt - relativedelta(days=1)
-
-        ind_string = ""
-        for date_str, value in date_values:
-            ind_string += f"{date_str}: {value}\n"
+        # Every calendar day of the window, newest first; a day with no bar is
+        # a weekend or holiday.
+        days = [
+            (as_of_dt - timedelta(days=offset)).strftime("%Y-%m-%d")
+            for offset in range((as_of_dt - before).days + 1)
+        ]
+        ind_string = "".join(
+            f"{day}: {indicator_data.get(day, 'N/A: Not a trading day (weekend or holiday)')}\n"
+            for day in days
+        )
 
     except VendorError:
         raise  # Unknown/delisted symbol — let the router emit the sentinel
@@ -218,19 +210,14 @@ def _get_stock_stats_bulk(
     df = wrap(data)
     df["Date"] = df["Date"].dt.strftime("%Y-%m-%d")
 
-    df[indicator]  # This triggers stockstats to calculate the indicator
+    values = df[indicator]  # This triggers stockstats to calculate the indicator
 
-    result_dict = {}
-    for _, row in df.iterrows():
-        date_str = row["Date"]
-        indicator_value = row[indicator]
-
-        if pd.isna(indicator_value):
-            result_dict[date_str] = "N/A"
-        else:
-            result_dict[date_str] = str(indicator_value)
-
-    return result_dict
+    # Column-wise rather than row by row: iterrows built a Series per row, the
+    # bulk of an indicator call's time over five years of bars.
+    return {
+        date_str: "N/A" if pd.isna(value) else str(value)
+        for date_str, value in zip(df["Date"].tolist(), values.tolist(), strict=True)
+    }
 
 
 def get_stockstats_indicator(
@@ -263,11 +250,35 @@ def get_stockstats_indicator(
     return str(indicator_value)
 
 
+# Closes of windows that ended days ago, kept for an hour. Settling decisions
+# asks for the benchmark's window once per decision, so every ticker decided on a
+# date asks for the same SPY window again.
+_settled_closes = TTLMemo(ttl=3600, maxsize=512)
+
+
+def _window_has_settled(end_date: str) -> bool:
+    """Whether every bar before ``end_date`` closed days ago, in every time zone."""
+    try:
+        end = pd.Timestamp(end_date).normalize()
+    except (ValueError, TypeError):
+        return False
+    return end <= pd.Timestamp.now(tz="UTC").tz_localize(None).normalize() - pd.Timedelta(days=2)
+
+
 def get_closes(symbol: str, start_date: str, end_date: str) -> pd.Series:
     """Daily closes from ``start_date`` up to, not including, ``end_date``."""
     canonical = normalize_symbol(symbol)
-    history = yf_retry(lambda: yf.Ticker(canonical).history(start=start_date, end=end_date))
-    return history["Close"] if history is not None and "Close" in history else pd.Series(dtype=float)
+
+    def fetch() -> pd.Series:
+        history = yf_retry(lambda: yf.Ticker(canonical).history(start=start_date, end=end_date))
+        return history["Close"] if history is not None and "Close" in history else pd.Series(dtype=float)
+
+    if not _window_has_settled(end_date):
+        return fetch()
+    closes = _settled_closes.get_or_fetch(
+        (canonical, start_date, end_date), fetch, keep=lambda series: not series.empty
+    )
+    return closes.copy()
 
 
 def get_stock_stats(
