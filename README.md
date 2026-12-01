@@ -221,6 +221,10 @@ At start-up the interactive CLI mentions a newer release and notices from Tauric
 
 A saved report also includes `complete_report.html`, the report as one page with its sections listed beside the text, for reading in a browser, on a phone or in print. Answering the save question at the prompt also asks about the page and can open it in your browser; `--no-html` skips it, and so does `ta.save_reports(state, "NVDA", html=False)` from Python.
 
+To see where a run's time went, add `--profile`: after the run it prints each stage's wall time and the model and tool calls inside it, slowest first. Every run, from the CLI or `propagate()`, also writes this profile to its state log under `run_profile`, and `ta.last_profile` holds the latest one in Python.
+
+The data cache (price histories and SEC EDGAR filings) is never pruned on its own. `tradingagents cache` shows what it holds and `tradingagents cache --clear` empties it; checkpoints are kept unless you add `--checkpoints`.
+
 ### Markets and tickers
 
 TradingAgents works with any market Yahoo Finance covers, using the exchange-suffixed ticker. Company identity and the alpha benchmark resolve automatically per market.
@@ -378,6 +382,12 @@ From the CLI:
 
 ```bash
 tradingagents backtest NVDA,AAPL --start 2026-06-01 --end 2026-08-01 --every 7
+```
+
+A sweep over several tickers runs faster with `--workers N` (`workers=N` in Python), which analyzes N tickers side by side, each in a graph of its own. Each ticker's dates still run one after another in grid order, so its later cells read back its earlier decisions exactly as a sequential sweep does; only lessons from other tickers depend on timing. Mind your provider's rate limits when raising it.
+
+```bash
+tradingagents backtest NVDA,AAPL,MSFT --start 2026-06-01 --end 2026-08-01 --every 7 --workers 3
 ```
 
 Each cell is scored on realized alpha against the instrument's regional benchmark, grouped by rating. A decision is entered at the first close after its date, because a run reads news published after that day's close. Your own memory log is never written to, and re-running the same grid with `run_id=result.run_id` skips the cells that already ran, so an interrupted sweep continues where it stopped.

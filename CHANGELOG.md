@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Changes that need action when upgrading are listed under "Upgrading from" in their release.
 
+## [Unreleased]
+
+Faster data tools and backtests, and a profile of where each run's time goes.
+
+### Added
+
+- `tradingagents backtest --workers N` (`run_backtest(..., workers=N)`) analyzes N tickers side by side, each in a graph of its own. Each ticker's dates still run in grid order, so a ticker reads back its own earlier decisions as in a sequential sweep. The default of one worker runs exactly as before.
+- Every run records a profile: wall time per stage and the model and tool calls inside it, with token counts. It is written to the state log under `run_profile`, kept as `TradingAgentsGraph.last_profile`, and printed by the CLI with `--profile`.
+- `tradingagents cache` shows what the data cache holds on disk; `--clear` deletes the cached price histories and SEC filings, and `--checkpoints` also deletes saved checkpoints.
+
+### Changed
+
+- The analysts' parallel tool calls no longer each download the same price history or SEC filing history on a cold cache: one call per file fetches it and the others wait for it. For one AAPL analysis on a cold cache this cut Yahoo price downloads from 8 to 1 and SEC requests from 6 to 2.
+- A cached price history or SEC filing history is parsed once and kept in memory until the file changes, instead of on every tool call. Eight indicators on a warm cache take about 28 ms instead of 260 ms, and three SEC statements about 3 ms instead of 100 ms. Indicator output is unchanged.
+- Yahoo's company profile, statements and insider trades are reused for ten minutes, so the identity lookup at the start of a run and the fundamentals tool share one profile request. A failed or empty answer is never kept.
+- Settling decisions reuses the closes of a window that ended days ago, so the benchmark's window is fetched once per date instead of once per ticker.
+
 ## [0.7.1] — 2026-10-27
 
 Decisions are scored only on final closes and settle across long market holidays, a model's unpadded date no longer reads filings made after the run date, and fixes to portfolios, prices, SEC statements, reports, Azure and Claude settings.
