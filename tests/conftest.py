@@ -57,6 +57,17 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_data_memos():
+    """The data layer's in-process caches start empty in every test, so the
+    vendor answers one test fakes are never served to another."""
+    from tradingagents.dataflows import memo
+
+    memo.clear_all()
+    yield
+    memo.clear_all()
+
+
+@pytest.fixture(autouse=True)
 def _no_network(request, monkeypatch):
     """Tests do not reach the network; one that must is marked integration."""
     if request.node.get_closest_marker("integration"):

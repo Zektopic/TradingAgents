@@ -7,6 +7,7 @@ import yfinance as yf
 from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.errors import NoMarketDataError
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.memo import FileMemo, single_flight
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
 from tradingagents.dataflows.vendors.yahoo.common import raise_for_empty, yf_retry
 
@@ -22,6 +23,19 @@ MAX_OHLCV_STALE_DAYS = 10
 # up today's close soon after it publishes, long enough that a day with no bar
 # at all (weekend, holiday) cannot trigger a download on every call.
 OHLCV_CACHE_TTL_SECONDS = 900
+
+# Cleaned cache files, kept in memory until the file changes. An analyst asks for
+# up to eight indicators at once, the snapshot tool and the settlement pass read
+# the same file again, and each read used to parse and clean all five years.
+_cleaned_frames = FileMemo(maxsize=64)
+
+
+def _read_cleaned_cache(data_file: str) -> pd.DataFrame | None:
+    """The cache file parsed and cleaned, or None when it holds no usable rows."""
+    cached = pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
+    if cached.empty or "Close" not in cached.columns:
+        return None
+    return _clean_dataframe(cached)
 
 
 def _ensure_date_column(data: pd.DataFrame) -> pd.DataFrame:
@@ -193,41 +207,37 @@ def load_ohlcv(symbol: str, as_of_date: str, fill_gaps: bool = True) -> pd.DataF
         f"{safe_symbol}-YFin-data.csv",
     )
 
-    # A cached file may be empty if a prior fetch failed (unknown symbol,
-    # transient rate limit). Treat an empty/columnless cache as a miss and
-    # re-fetch rather than serving the poisoned file forever.
-    data = None
-    if os.path.exists(data_file):
-        cached = pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
-        if (
-            not cached.empty
-            and "Close" in cached.columns
-            and _cache_is_fresh(data_file, as_of_dt, now)
-        ):
-            data = cached
+    # One caller per file checks and refreshes it: the analysts' parallel tool
+    # calls on a cold cache would otherwise each download the same five years.
+    with single_flight(("ohlcv", data_file)):
+        # A cached file may be empty if a prior fetch failed (unknown symbol,
+        # transient rate limit). Treat an empty/columnless cache as a miss and
+        # re-fetch rather than serving the poisoned file forever.
+        data = None
+        if os.path.exists(data_file) and _cache_is_fresh(data_file, as_of_dt, now):
+            data = _cleaned_frames.get(data_file, _read_cleaned_cache)
 
-    if data is None:
-        # yf.download catches every error, a rate limit included, and returns
-        # an empty frame. Ticker.history raises the rate limit, so it is retried.
-        downloaded = yf_retry(lambda: yf.Ticker(canonical).history(
-            start=start_str,
-            end=end_str,
-            auto_adjust=True,
-            actions=False,
-        ))
-        if downloaded is None:
-            raise_for_empty(symbol, canonical, "price rows")
-        downloaded = _ensure_date_column(downloaded.reset_index())
-        # Only cache real data — never persist an empty frame.
-        if downloaded.empty or "Close" not in downloaded.columns:
-            raise_for_empty(symbol, canonical, "price rows")
-        replace_file(data_file, lambda temp: downloaded.to_csv(temp, index=False, encoding="utf-8"))
-        data = downloaded
+        if data is None:
+            # yf.download catches every error, a rate limit included, and returns
+            # an empty frame. Ticker.history raises the rate limit, so it is retried.
+            downloaded = yf_retry(lambda: yf.Ticker(canonical).history(
+                start=start_str,
+                end=end_str,
+                auto_adjust=True,
+                actions=False,
+            ))
+            if downloaded is None:
+                raise_for_empty(symbol, canonical, "price rows")
+            downloaded = _ensure_date_column(downloaded.reset_index())
+            # Only cache real data — never persist an empty frame.
+            if downloaded.empty or "Close" not in downloaded.columns:
+                raise_for_empty(symbol, canonical, "price rows")
+            replace_file(data_file, lambda temp: downloaded.to_csv(temp, index=False, encoding="utf-8"))
+            data = _clean_dataframe(downloaded)
 
-    data = _clean_dataframe(data)
-
-    # Filter to as_of_date to prevent look-ahead bias in backtesting.
-    data = data[data["Date"] <= as_of_dt]
+    # Filter to as_of_date to prevent look-ahead bias in backtesting. A copy: the
+    # cleaned frame is shared with every other reader of this file.
+    data = data.loc[data["Date"] <= as_of_dt].copy()
 
     # A closeless newest bar is an unsettled session, not a symbol without data.
     # _fill_price_gaps below drops it, here and mid-series alike, so the frame

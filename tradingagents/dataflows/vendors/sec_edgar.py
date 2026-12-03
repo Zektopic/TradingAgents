@@ -31,6 +31,7 @@ from tradingagents import __version__
 from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.errors import NoMarketDataError, VendorUnavailableError
 from tradingagents.dataflows.files import replace_file
+from tradingagents.dataflows.memo import FileMemo, file_stamp, single_flight
 
 logger = logging.getLogger(__name__)
 
@@ -120,27 +121,50 @@ def _fetch_json(url: str) -> dict:
         raise VendorUnavailableError("SEC EDGAR returned an unreadable response") from exc
 
 
+# Parsed documents, kept until the file changes. A filer's companyfacts runs to
+# megabytes and the fundamentals analyst reads it once per statement it asks
+# for; the documents are only read, never changed, so one parse is shared.
+_parsed = FileMemo(maxsize=16)
+
+
+def _read_json(path: str) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def _cached_json(url: str, name: str) -> dict:
     path = Path(get_config()["data_cache_dir"]) / "sec_edgar" / name
-    if path.exists() and time.time() - path.stat().st_mtime < _CACHE_TTL_SECONDS:
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
-            pass  # a truncated file is a miss, not a failure
-    data = _fetch_json(url)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    replace_file(path, lambda temp: Path(temp).write_text(json.dumps(data), encoding="utf-8"))
-    return data
+    # One caller per document fetches it; parallel statement calls for one
+    # filer on a cold cache would otherwise each download it.
+    with single_flight(("sec_edgar", str(path))):
+        if path.exists() and time.time() - path.stat().st_mtime < _CACHE_TTL_SECONDS:
+            try:
+                return _parsed.get(path, _read_json)
+            except ValueError:
+                pass  # a truncated file is a miss, not a failure
+        data = _fetch_json(url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(path, lambda temp: Path(temp).write_text(json.dumps(data), encoding="utf-8"))
+        _parsed.put(path, file_stamp(path), data)
+        return data
+
+
+# The ticker map indexed by ticker, and the table it was built from.
+_cik_index: tuple[dict | None, dict[str, dict]] = (None, {})
 
 
 def cik_for(ticker: str) -> str | None:
     """The filer's CIK, or None when the ticker is not a US filer."""
+    global _cik_index
     table = _cached_json(_TICKERS_URL, "company_tickers.json")
-    wanted = ticker.strip().upper()
-    for entry in table.values():
-        if entry.get("ticker", "").upper() == wanted:
-            return f"{int(entry['cik_str']):010d}"
-    return None
+    built_for, index = _cik_index
+    if built_for is not table:
+        index = {}
+        for entry in table.values():
+            # The first listing of a ticker wins, as in a scan of the table.
+            index.setdefault(entry.get("ticker", "").upper(), entry)
+        _cik_index = (table, index)
+    entry = index.get(ticker.strip().upper())
+    return None if entry is None else f"{int(entry['cik_str']):010d}"
 
 
 def _span_index(fact: dict, spans: tuple[tuple[int, int], ...]) -> int | None:

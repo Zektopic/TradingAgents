@@ -1,5 +1,6 @@
 from typing import Annotated
 
+import pandas as pd
 import yfinance as yf
 
 from tradingagents.dataflows.date_window import (
@@ -8,6 +9,7 @@ from tradingagents.dataflows.date_window import (
     withhold_undisclosed_trades,
 )
 from tradingagents.dataflows.errors import VendorUnavailableError
+from tradingagents.dataflows.memo import TTLMemo
 from tradingagents.dataflows.net import vendor_reachable
 from tradingagents.dataflows.symbols import normalize_symbol
 from tradingagents.dataflows.vendors.yahoo.common import (
@@ -18,6 +20,36 @@ from tradingagents.dataflows.vendors.yahoo.common import (
 
 # Quote currencies Yahoo gives in a minor unit, and the main unit of each.
 _MAIN_UNIT = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
+
+# Yahoo's answers about a symbol, kept for a few minutes. The identity lookup at
+# the start of a run and the fundamentals tool read the same profile, and parallel
+# runs (a batch, a backtest with workers) ask for the same statements. A failed or
+# empty answer is never kept, so it is asked again next time.
+YAHOO_ANSWER_TTL_SECONDS = 600
+_answers = TTLMemo(ttl=YAHOO_ANSWER_TTL_SECONDS, maxsize=256)
+
+
+def _has_content(value) -> bool:
+    if isinstance(value, pd.DataFrame):
+        return not value.empty
+    return bool(value)
+
+
+def _ticker_answer(canonical: str, attr: str):
+    """``yf.Ticker(canonical).<attr>`` through ``yf_retry``, reused while kept.
+
+    Each caller gets its own copy, so one cannot change what another reads.
+    """
+    value = _answers.get_or_fetch(
+        (canonical, attr),
+        lambda: yf_retry(lambda: getattr(yf.Ticker(canonical), attr)),
+        keep=_has_content,
+    )
+    if isinstance(value, pd.DataFrame):
+        return value.copy()
+    if isinstance(value, dict):
+        return dict(value)
+    return value
 
 
 def get_fundamentals(
@@ -38,7 +70,7 @@ def get_fundamentals(
     if withheld:
         return withheld
 
-    info = yf_retry(lambda: yf.Ticker(canonical).info)
+    info = _ticker_answer(canonical, "info")
     if not info:
         raise_for_empty(ticker, canonical, "fundamentals")
 
@@ -112,7 +144,7 @@ def _statement(ticker, freq, as_of_date, title, quarterly_attr, annual_attr) -> 
         return withheld
     what = title.lower()
     attr = quarterly_attr if freq.lower() == "quarterly" else annual_attr
-    data = yf_retry(lambda: getattr(yf.Ticker(canonical), attr))
+    data = _ticker_answer(canonical, attr)
     if data is None or data.empty:
         raise_for_empty(ticker, canonical, f"{what} data")
     return f"# {title} data for {canonical} ({freq})\n" + data.to_csv()
@@ -154,7 +186,7 @@ def get_insider_transactions(
     withheld = withhold_undisclosed_trades(as_of_date, canonical)
     if withheld:
         return withheld
-    data = yf_retry(lambda: yf.Ticker(canonical).insider_transactions)
+    data = _ticker_answer(canonical, "insider_transactions")
 
     # Empty is normal here (many valid symbols have no insider filings),
     # so report it plainly rather than treating the symbol as invalid.
@@ -168,4 +200,4 @@ def get_insider_transactions(
 
 def get_company_profile(ticker: str) -> dict:
     """Yahoo's current profile for ``ticker``: name, sector, industry and the like."""
-    return yf_retry(lambda: yf.Ticker(normalize_symbol(ticker)).info) or {}
+    return _ticker_answer(normalize_symbol(ticker), "info") or {}

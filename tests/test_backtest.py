@@ -364,3 +364,74 @@ def test_a_ticker_or_date_given_twice_runs_and_settles_once(tmp_path):
     graph = _FakeGraph.instances[-1]
     assert graph.calls == [("NVDA", "2026-01-05")]
     assert graph.settled == ["NVDA"]
+
+
+# --- workers -------------------------------------------------------------------
+
+def _calls_by_ticker():
+    calls = [call for graph in _FakeGraph.instances for call in graph.calls]
+    by_ticker = {}
+    for ticker, date in calls:
+        by_ticker.setdefault(ticker, []).append(date)
+    return by_ticker
+
+
+@pytest.mark.unit
+def test_workers_run_tickers_side_by_side_with_each_tickers_dates_in_order(tmp_path, monkeypatch):
+    import threading
+
+    # Both tickers' first cells must be running at once to pass the barrier.
+    together = threading.Barrier(2, timeout=5)
+    real = _FakeGraph.propagate
+
+    def propagate(self, ticker, trade_date, asset_type="stock", portfolio=None):
+        if trade_date == "2026-01-05":
+            together.wait()
+        return real(self, ticker, trade_date, asset_type, portfolio)
+
+    monkeypatch.setattr(_FakeGraph, "propagate", propagate)
+    dates = ["2026-01-05", "2026-01-12", "2026-01-19"]
+    result = run_backtest(["NVDA", "AAPL"], dates, _config(tmp_path), workers=2)
+
+    assert result.failures == [] and result.cells_run == 6
+    assert _calls_by_ticker() == {"NVDA": dates, "AAPL": dates}
+    assert len(_FakeGraph.instances) == 2, "one graph per worker, none shared across threads"
+    assert len(TradingMemoryLog({"memory_log_path": str(result.log_path)}).load_entries()) == 6
+
+
+@pytest.mark.unit
+def test_no_more_workers_than_tickers_are_started(tmp_path):
+    run_backtest(["NVDA"], ["2026-01-05", "2026-01-12"], _config(tmp_path), workers=4)
+    assert len(_FakeGraph.instances) == 1
+
+
+@pytest.mark.unit
+def test_workers_report_failures_in_grid_order(tmp_path):
+    _FakeGraph.fail_on = {("AAPL", "2026-01-12"), ("NVDA", "2026-01-05"), ("NVDA", "2026-01-12")}
+    result = run_backtest(["NVDA", "AAPL"], ["2026-01-05", "2026-01-12"], _config(tmp_path), workers=2)
+    assert [(t, d) for t, d, _ in result.failures] == [
+        ("NVDA", "2026-01-05"), ("NVDA", "2026-01-12"), ("AAPL", "2026-01-12")]
+    assert result.cells_run == 1
+
+
+@pytest.mark.unit
+def test_workers_report_progress_once_per_cell(tmp_path):
+    seen = []
+    run_backtest(["NVDA", "AAPL", "MSFT"], ["2026-01-05", "2026-01-12"], _config(tmp_path), workers=3,
+                 progress=lambda done, total, ticker, date: seen.append((done, total, ticker, date)))
+    assert sorted(done for done, *_ in seen) == [1, 2, 3, 4, 5, 6]
+    assert {total for _, total, *_ in seen} == {6}
+    assert sorted((t, d) for *_, t, d in seen) == sorted(
+        (t, d) for t in ("NVDA", "AAPL", "MSFT") for d in ("2026-01-05", "2026-01-12"))
+
+
+@pytest.mark.unit
+def test_every_ticker_is_settled_after_a_parallel_sweep(tmp_path):
+    run_backtest(["NVDA", "AAPL"], ["2026-01-05"], _config(tmp_path), workers=2)
+    assert sorted(_FakeGraph.instances[0].settled) == ["AAPL", "NVDA"]
+
+
+@pytest.mark.unit
+def test_workers_must_be_positive(tmp_path):
+    with pytest.raises(ValueError, match="workers"):
+        run_backtest(["NVDA"], ["2026-01-05"], _config(tmp_path), workers=0)

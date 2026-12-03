@@ -116,7 +116,7 @@ class _FakeBuffer:
         self.agent_status[agent] = status
 
 
-def _run_cli(monkeypatch, tmp_path, fake):
+def _run_cli(monkeypatch, tmp_path, fake, flags=None):
     """Drive run_analysis against ``fake``; returns the message buffer."""
     import cli.main as m
     from cli.models import AnalystType
@@ -135,7 +135,7 @@ def _run_cli(monkeypatch, tmp_path, fake):
         "data_cache_dir": str(tmp_path / "cache"), "results_dir": str(tmp_path / "results"),
     })
     monkeypatch.setattr(m.typer, "prompt", lambda *a, **k: "N")
-    cli_run.run_analysis()
+    cli_run.run_analysis(flags=flags)
     return buffer
 
 
@@ -190,3 +190,16 @@ def test_recording_a_run_writes_its_state_log(tmp_path):
     graph.record_decision("NVDA", "2026-09-23", state)
 
     assert list(tmp_path.glob("NVDA/TradingAgentsStrategy_logs/full_states_log_2026-09-23.json"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("profile", [True, False])
+def test_the_cli_profiles_every_run_and_prints_it_when_asked(tmp_path, monkeypatch, capsys, profile):
+    from tradingagents.graph.profiling import RunProfiler
+
+    fake = _FakeGraph()
+    _run_cli(monkeypatch, tmp_path, fake, flags={"profile": profile})
+
+    # record_decision writes the graph's last_profile to the state log.
+    assert isinstance(fake.last_profile, RunProfiler)
+    assert ("Run profile" in capsys.readouterr().out) is profile
