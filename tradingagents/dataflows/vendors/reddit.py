@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from tradingagents.dataflows.date_window import coverage_gap, in_window
@@ -200,7 +200,7 @@ def _fetch_subreddit_rss(
     failed fetch as "no posts found" hands the sentiment analyst an absence of
     discussion that was never observed (#1295).
     """
-    url = _RSS.format(sub=sub, qs=_search_qs(ticker, limit))
+    url = _RSS.format(sub=quote(sub, safe="+"), qs=_search_qs(ticker, limit))
     req = Request(url, headers={"User-Agent": _UA})
     try:
         with urlopen(req, timeout=timeout) as resp:

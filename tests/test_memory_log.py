@@ -1403,3 +1403,19 @@ def test_a_run_does_not_wait_on_another_settlement_pass(tmp_path):
     worker.join()
 
     assert elapsed < 1 and result.settled == [] and result.failed == []
+
+
+@pytest.mark.unit
+def test_atomic_write_cleans_up_temp_file_on_replace_failure(tmp_path):
+    from pathlib import Path
+
+    from tradingagents.memory.log import _atomic_write_text
+
+    target = tmp_path / "trading_memory.md"
+    target.write_text("original", encoding="utf-8")
+
+    with patch.object(Path, "replace", side_effect=OSError("disk full")), pytest.raises(OSError):
+        _atomic_write_text(target, "replacement")
+
+    assert target.read_text(encoding="utf-8") == "original"
+    assert not (tmp_path / "trading_memory.tmp").exists()

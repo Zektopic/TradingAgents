@@ -8,6 +8,17 @@ from tradingagents.agents.rating import parse_rating
 from tradingagents.dataflows.files import locked
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write ``content`` to ``path`` via a sibling temp file, cleaning up on failure."""
+    tmp_path = path.with_suffix(".tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 class TradingMemoryLog:
     """Append-only markdown log of trading decisions and reflections."""
 
@@ -198,9 +209,7 @@ class TradingMemoryLog:
 
             new_blocks = self._apply_rotation(new_blocks)
             new_text = self._SEPARATOR.join(new_blocks)
-            tmp_path = self._log_path.with_suffix(".tmp")
-            tmp_path.write_text(new_text, encoding="utf-8")
-            tmp_path.replace(self._log_path)
+            _atomic_write_text(self._log_path, new_text)
             return True
 
     def batch_update_with_outcomes(self, updates: list[dict]) -> None:
@@ -252,9 +261,7 @@ class TradingMemoryLog:
 
             new_blocks = self._apply_rotation(new_blocks)
             new_text = self._SEPARATOR.join(new_blocks)
-            tmp_path = self._log_path.with_suffix(".tmp")
-            tmp_path.write_text(new_text, encoding="utf-8")
-            tmp_path.replace(self._log_path)
+            _atomic_write_text(self._log_path, new_text)
 
     # --- Helpers ---
 
