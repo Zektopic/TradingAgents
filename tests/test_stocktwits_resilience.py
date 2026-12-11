@@ -121,3 +121,35 @@ def test_html_entities_in_message_bodies_are_decoded():
     with patch.object(stocktwits, "urlopen", return_value=_stream("S&amp;P wasn&#39;t up")):
         out = stocktwits.fetch_stocktwits_messages("NVDA")
     assert "S&P wasn't up" in out
+
+
+@pytest.mark.unit
+def test_oversized_response_is_refused():
+    class _BigResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, size=-1):
+            data = b"x" * 100
+            return data if size is None or size < 0 else data[:size]
+
+    with patch.object(stocktwits, "_MAX_RESPONSE_BYTES", 10), \
+         patch.object(stocktwits, "urlopen", return_value=_BigResp()):
+        out = stocktwits.fetch_stocktwits_messages("NVDA")
+    assert out.startswith("<stocktwits unavailable:")
+
+
+@pytest.mark.unit
+def test_ticker_is_url_encoded_in_path():
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        raise TimeoutError("stop after capturing the URL")
+
+    with patch.object(stocktwits, "urlopen", side_effect=fake_urlopen):
+        stocktwits.fetch_stocktwits_messages("NVDA?admin=1#frag")
+    assert "/symbol/NVDA%3FADMIN%3D1%23FRAG.json" in seen["url"]

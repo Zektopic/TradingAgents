@@ -9,6 +9,8 @@ versions and a stale one must not be offered.
 
 from __future__ import annotations
 
+import os
+import stat
 from unittest import mock
 
 import pytest
@@ -159,3 +161,11 @@ def test_a_remembered_endpoint_is_offered_back(monkeypatch):
     cli_selections.get_user_selections()
 
     assert offered["default"] == "http://localhost:1234/v1"
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits only")
+def test_save_last_run_writes_owner_only_permissions(tmp_path):
+    save_last_run({**SAVED, "backend_url": "https://user:secret@relay.example/v1"})
+    mode = stat.S_IMODE((tmp_path / "cli_prefs.json").stat().st_mode)
+    assert mode == 0o600

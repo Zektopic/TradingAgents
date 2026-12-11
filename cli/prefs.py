@@ -46,6 +46,13 @@ def load_last_run() -> dict:
         return {}
 
 
+def _write_private_json(temp: str, payload: dict) -> None:
+    """Write ``payload`` to ``temp`` with owner-only (0600) permissions."""
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+
+
 def save_last_run(selections: dict) -> None:
     """Record the answers worth offering next time; failure is never fatal."""
     kept = {k: v for k, v in selections.items() if k in REMEMBERED and v not in (None, "", [])}
@@ -54,7 +61,7 @@ def save_last_run(selections: dict) -> None:
     try:
         _PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
         # A concurrent run reads one file or the other.
-        replace_file(_PREFS_PATH, lambda temp: Path(temp).write_text(json.dumps(kept, indent=2), encoding="utf-8"))
+        replace_file(_PREFS_PATH, lambda temp: _write_private_json(temp, kept))
     except OSError:
         return
 

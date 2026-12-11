@@ -333,3 +333,16 @@ def test_a_crypto_pair_is_fetched_from_its_communities_in_one_request():
     query, subs = fetch.call_args.args[:2]
     assert (query, subs) == ("ETH", "ethereum+CryptoCurrency+CryptoMarkets")
     assert "r/wallstreetbets" not in out
+
+
+@pytest.mark.unit
+def test_subreddit_segment_is_url_encoded_preserving_plus():
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["url"] = req.full_url
+        raise OSError("stop after capturing the URL")
+
+    with patch.object(reddit, "urlopen", side_effect=fake_urlopen):
+        reddit._fetch_subreddit_rss("NVDA", "stocks+wallstreetbets?x=1", 5, 5.0)
+    assert "/r/stocks+wallstreetbets%3Fx%3D1/search.rss?" in seen["url"]

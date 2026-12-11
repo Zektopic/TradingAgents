@@ -17,9 +17,11 @@ from __future__ import annotations
 import contextlib
 import html
 import http.client
+import inspect
 import json
 import logging
 from datetime import datetime
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from tradingagents.dataflows.date_window import coverage_gap, in_window
@@ -29,6 +31,25 @@ logger = logging.getLogger(__name__)
 
 _API = "https://api.stocktwits.com/api/2/streams/symbol/{ticker}.json"
 _UA = "tradingagents/0.2 (+https://github.com/TauricResearch/TradingAgents)"
+_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
+
+def _read_capped(resp) -> bytes:
+    """Read a response body bounded to ``_MAX_RESPONSE_BYTES``, raising on overflow."""
+    read = resp.read
+    # Some unit-test stubs define ``read(self)`` with no size argument.
+    if any(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+        for p in inspect.signature(read).parameters.values()
+    ):
+        data = read(_MAX_RESPONSE_BYTES + 1)
+    else:
+        data = read()
+    if len(data) > _MAX_RESPONSE_BYTES:
+        raise http.client.HTTPException(
+            f"StockTwits response exceeded {_MAX_RESPONSE_BYTES} bytes; refusing to parse"
+        )
+    return data
 
 
 def _created_at(message) -> datetime | None:
@@ -94,11 +115,11 @@ def fetch_stocktwits_messages(
     symbol has no messages, or the response shape is unexpected — the
     caller never has to special-case None or exceptions.
     """
-    url = _API.format(ticker=_stocktwits_symbol(ticker))
+    url = _API.format(ticker=quote(_stocktwits_symbol(ticker), safe="."))
     req = Request(url, headers={"User-Agent": _UA, "Accept": "application/json"})
     try:
         with urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
+            data = json.loads(_read_capped(resp))
     except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
         # OSError covers URLError/TimeoutError/connection resets; HTTPException
         # covers chunked-transfer errors (IncompleteRead/BadStatusLine, #1024).

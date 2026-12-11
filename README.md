@@ -4,6 +4,8 @@
 
 <div align="center" style="line-height: 1;">
   <a href="https://arxiv.org/abs/2412.20138" target="_blank"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2412.20138-B31B1B?logo=arxiv"/></a>
+  <a href="https://www.python.org/downloads/" target="_blank"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white"/></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg"/></a>
   <a href="https://discord.com/invite/hk9PGKShPK" target="_blank"><img alt="Discord" src="https://img.shields.io/badge/Discord-TradingResearch-7289da?logo=discord&logoColor=white&color=7289da"/></a>
   <a href="https://x.com/TauricResearch" target="_blank"><img alt="X Follow" src="https://img.shields.io/badge/X-TauricResearch-white?logo=x&logoColor=white"/></a>
   <a href="https://github.com/TauricResearch/" target="_blank"><img alt="Community" src="https://img.shields.io/badge/GitHub_Community-TauricResearch-14C290?logo=discourse"/></a>
@@ -59,7 +61,7 @@ Full release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 <div align="center">
 
-🚀 [TradingAgents](#tradingagents-framework) | ⚡ [Installation & CLI](#installation-and-cli) | 🎬 [Demo](https://www.youtube.com/watch?v=90gr5lwjIho) | 📦 [Package Usage](#tradingagents-package) | 🤝 [Contributing](#contributing) | 📄 [Citation](#citation)
+🚀 [TradingAgents](#tradingagents-framework) | ⚡ [Installation & CLI](#installation-and-cli) | 🎬 [Demo](https://www.youtube.com/watch?v=90gr5lwjIho) | 📦 [Package Usage](#tradingagents-package) | 🏗️ [Architecture](#repository-structure) | 🔒 [Security](#security) | 🤝 [Contributing](#contributing) | 📜 [License](#license) | 📄 [Citation](#citation)
 
 </div>
 
@@ -414,9 +416,63 @@ What does not vary anymore: the analyzed company identity is resolved determinis
 
 Backtest results are not guaranteed to match any published figure. Returns depend on the model, the temperature, the date range, data quality, and the sampling above. Treat the framework as a research scaffold for studying multi-agent analysis, not as a strategy with a fixed, replicable return.
 
+## Repository Structure
+
+```text
+TradingAgents/
+├── cli/                        # Typer CLI, interactive Questionary prompts, Rich live TUI
+├── tradingagents/
+│   ├── agents/                 # Analysts, researchers, trader, risk team, managers, tools, schemas
+│   ├── dataflows/              # Vendor router, point-in-time windowing, caching, Yahoo/SEC EDGAR/FRED/Alpha Vantage/Reddit/StockTwits/Polymarket vendors
+│   ├── graph/                  # LangGraph setup, propagation, parallel analyst execution, SQLite checkpointing, profiling
+│   ├── llm_clients/            # Provider registry, model catalog, capability dispatch, ChatGPT OAuth client
+│   ├── memory/                 # Append-only trading memory log, settlement, and reflection
+│   ├── backtest.py             # Multi-worker grid backtesting over tickers and dates
+│   ├── default_config.py       # Default configuration and TRADINGAGENTS_* env overrides
+│   ├── portfolio.py            # PortfolioContext schema and JSON loader
+│   ├── reporting.py            # Per-section Markdown report tree writer
+│   └── report_html.py          # Self-contained HTML report renderer with strict CSP
+├── tests/                      # Pytest unit and integration test suite
+├── main.py                     # Minimal programmatic entry point
+├── Dockerfile                  # Multi-stage non-root container image
+├── docker-compose.yml          # Compose setup (with optional Ollama profile)
+└── pyproject.toml              # Package metadata, optional extras, pytest & ruff settings
+```
+
+## Development and Testing
+
+Install development dependencies (including `pytest`, `pytest-subtests`, and `ruff`):
+
+```bash
+pip install -e ".[dev]"
+```
+
+Run the unit test suite (offline by default; integration tests are excluded via `pyproject.toml`) and linter:
+
+```bash
+pytest -q
+ruff check .
+```
+
+To run tests marked `@pytest.mark.integration` that call external services:
+
+```bash
+pytest -m integration
+```
+
+## Security
+
+- **Credential hygiene**: Keep API keys in `.env` (or `.env.enterprise` for Azure OpenAI). Both files are gitignored; use [`.env.example`](.env.example) and [`.env.enterprise.example`](.env.enterprise.example) as templates. Interactive credential prompts, saved CLI preferences, and ChatGPT OAuth tokens (`~/.tradingagents/chatgpt-auth.json`) are written with owner-only (`0600`) permissions.
+- **Path & HTML isolation**: Ticker and backtest `run_id` values used in filesystem paths are validated by `safe_ticker_component`, and generated `complete_report.html` pages disable raw HTML and remote images while enforcing `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`.
+- **Vulnerability reporting**: See [SECURITY.md](SECURITY.md) for responsible disclosure instructions.
+
 ## Contributing
 
 Contributions are welcome: bug fixes, documentation, and feature ideas; past contributions are credited per release in [`CHANGELOG.md`](CHANGELOG.md).
+
+## License
+
+This project is licensed under the Apache License 2.0 — see [LICENSE](LICENSE) for details.
 
 ## Citation
 
